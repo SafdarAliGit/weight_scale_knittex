@@ -1,0 +1,48 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "creation": "2026-12-07 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "istable": 1,
+ "module": "Weight Scale Knittex",
+ "name": "Purchase Receipt Weight",
+ "owner": "Administrator",
+ "modified": "2026-12-07 12:00:00.000000",
+ "modified_by": "Administrator",
+ "field_order": [
+  "weight_name",
+  "weight",
+  "get_weight"
+ ],
+ "fields": [
+  {
+   "fieldname": "weight_name",
+   "fieldtype": "Data",
+   "label": "Weight Name",
+   "in_list_view": 1,
+   "columns": 4
+  },
+  {
+   "fieldname": "weight",
+   "fieldtype": "Float",
+   "label": "Weight",
+   "in_list_view": 1,
+   "columns": 4,
+   "non_negative": 1
+  },
+  {
+   "fieldname": "get_weight",
+   "fieldtype": "Button",
+   "label": "Get Weight",
+   "in_list_view": 1,
+   "columns": 2
+  }
+ ],
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "index_web_pages_for_search": 0
+}
