@@ -74,82 +74,130 @@ frappe.ui.form.on("Purchase Receipt Item", {
 	},
 });
 
-// ---------- serial scale (same logic as weight_scale app) ----------
+// ---------- serial scale ----------
+// Serial data arrives in arbitrary chunks (a reading like "+0012.34kg\r\n" can be
+// split as "+00" / "12.34kg\r\n"), so chunks are buffered and parsed per line.
 var wsk_scale = (function () {
+	const BAUD_RATE = 9600;
+	const READ_TIMEOUT = 10000; // ms to wait for a reading after a click
+	const LINE_SPLIT = /[\r\n\x02\x03]+/; // CR / LF / STX / ETX terminate a reading
+	const MAX_BUFFER = 256;
+
 	let port = null;
 	let reader = null;
+	let connecting = false;
+	let buffer = "";
 	let on_weight = null; // callback for the pending click
-	let lastUpdate = 0;
-	const throttleDelay = 3000;
-	let weightLocked = true; // locked by default
+	let timer = null;
 
-	// STRICT parser: accepts ONLY + values
-	function parseWeightFromString(data) {
-		if (typeof data !== "string") return null;
-		const match = data.match(/\+(\d+(\.\d+)?)/);
-		return match ? parseFloat(match[1]) : null;
+	// first number on the line, e.g. "+0012.34kg", "ST,GS,+  12.34 kg", "  12.34kg";
+	// negative readings are rejected
+	function parse_weight(line) {
+		const match = line.match(/([+-])?\s*(\d+(?:\.\d+)?)/);
+		if (!match || match[1] === "-") return null;
+		const value = parseFloat(match[2]);
+		return value > 0 ? value : null;
 	}
 
-	async function connectSerial() {
-		if (!("serial" in navigator)) {
-			frappe.msgprint(__("Web Serial is not supported in this browser. Use Chrome/Edge over HTTPS or localhost."));
-			return;
+	function deliver(value) {
+		if (!on_weight) return;
+		const cb = on_weight;
+		on_weight = null;
+		clearTimeout(timer);
+		cb(flt(value, 2));
+	}
+
+	function handle_chunk(chunk) {
+		buffer += chunk;
+		const parts = buffer.split(LINE_SPLIT);
+		buffer = parts.pop(); // incomplete tail, wait for the rest
+		if (buffer.length > MAX_BUFFER) buffer = buffer.slice(-MAX_BUFFER);
+		if (!on_weight) return; // nobody asked: discard
+		for (const line of parts) {
+			const value = parse_weight(line);
+			if (value !== null) {
+				deliver(value);
+				return;
+			}
 		}
+	}
+
+	function error_message(error) {
+		switch (error && error.name) {
+			case "NotFoundError": // user closed the port chooser
+				return null;
+			case "InvalidStateError":
+				return __("The scale port is already in use. Close other tabs/apps using the scale and try again.");
+			case "SecurityError":
+				return __("Access to the serial port is blocked on this site (check HTTPS and the server's Permissions-Policy header).");
+			case "NetworkError":
+				return __("Could not open the scale port. Check the cable and that no other program is using it.");
+			default:
+				return __("Scale error: {0}", [(error && error.message) || error]);
+		}
+	}
+
+	async function connect() {
+		if (port || connecting) return;
+		connecting = true;
 		try {
-			if (port) return; // already connected
 			port = await navigator.serial.requestPort();
-			await port.open({ baudRate: 9600 });
-
-			const textDecoder = new TextDecoderStream();
-			port.readable.pipeTo(textDecoder.writable);
-			reader = textDecoder.readable.getReader();
-
-			readSerialData(); // start once
+			await port.open({ baudRate: BAUD_RATE });
+			const decoder = new TextDecoderStream();
+			port.readable.pipeTo(decoder.writable).catch(() => {});
+			reader = decoder.readable.getReader();
+			buffer = "";
+			read_loop(); // runs until the port closes
 		} catch (error) {
+			if (port) {
+				try { await port.close(); } catch (e) {}
+			}
 			port = null;
+			reader = null;
+			fail(error_message(error));
+		} finally {
+			connecting = false;
 		}
 	}
 
-	async function readSerialData() {
-		while (true) {
-			try {
+	async function read_loop() {
+		try {
+			while (true) {
 				const { value, done } = await reader.read();
 				if (done) break;
-
-				// Ignore stream when locked
-				if (weightLocked) continue;
-
-				const floatValue = parseWeightFromString(value);
-				if (floatValue === null || floatValue <= 0) continue;
-
-				const now = Date.now();
-				if (now - lastUpdate < throttleDelay) continue;
-				lastUpdate = now;
-
-				weightLocked = true; // lock after first valid value
-				if (on_weight) {
-					const cb = on_weight;
-					on_weight = null;
-					cb(flt(floatValue, 2));
-				}
-			} catch {
-				break;
+				if (value) handle_chunk(value);
 			}
+		} catch (e) {
+			console.warn("Weight scale read stopped", e);
 		}
 		// stream ended (scale unplugged / error): release so next click reconnects
 		try { await reader.cancel(); } catch (e) {}
 		try { await port.close(); } catch (e) {}
 		reader = null;
 		port = null;
+		if (on_weight) fail(__("Scale disconnected. Click Get Weight to reconnect."));
+	}
+
+	function fail(message) {
+		on_weight = null;
+		clearTimeout(timer);
+		if (message) frappe.msgprint({ title: __("Weight Scale"), message, indicator: "red" });
 	}
 
 	return {
 		// one click = one reading, passed to callback
 		read(callback) {
+			if (!("serial" in navigator)) {
+				frappe.msgprint(__("Web Serial is not supported here. Use Chrome/Edge and open the site over HTTPS (or localhost)."));
+				return;
+			}
 			on_weight = callback;
-			lastUpdate = 0;
-			weightLocked = false; // unlock for this click
-			connectSerial();
+			buffer = "";
+			clearTimeout(timer);
+			timer = setTimeout(() => {
+				if (on_weight) fail(__("No reading received from the scale. Check the scale is on, stable and sending data."));
+			}, READ_TIMEOUT);
+			connect(); // requestPort must run inside the click, so no await before it
 		},
 	};
 })();
